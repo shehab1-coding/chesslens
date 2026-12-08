@@ -23,25 +23,30 @@ let analyzing = false;
 let abortAnalysis = false;
 let evalsStm = [];       // per position: {cp, mate} from side-to-move perspective
 let bests = [];          // best move UCI per position
+let srcs = [];           // per position: which evaluator produced it (terminal/cloud/engine@depth)
 let classes = [];        // per move: {cls, tag} - tag: missed_mate | mate_delivered | doomed | only_move | best_bad | null
 let freeMode = false;
 let freeGame = null;
 let freeSelected = null;
-let depth = 13;
+let dragInfo = null;
+let suppressClick = false;
+let depth = 18;
 
 const params = new URLSearchParams(location.search);
-if (params.get("depth")) depth = parseInt(params.get("depth"), 10) || 13;
+if (params.get("depth")) depth = parseInt(params.get("depth"), 10) || 18;
 
 // ---------- engine ----------
 class Engine {
-  constructor() {
-    this.worker = new Worker("lib/stockfish.js");
+  constructor(url) {
+    this.worker = new Worker(url || "lib/stockfish-19-lite-single.js");
+    this.ready = false;
     this.res = null;
     this.bestInfo = null;
     this.worker.onmessage = (e) => this.onMsg(String(e.data));
     this.worker.postMessage("uci");
   }
   onMsg(line) {
+    if (line === "uciok") { this.ready = true; return; }
     if (line.startsWith("info ")) {
       if (/lowerbound|upperbound/.test(line)) return; // aspiration-window bounds are not real evals
       if (/info depth 0 score mate 0/.test(line)) {
@@ -75,7 +80,7 @@ class Engine {
         } else {
           cp = info.val;
         }
-        const r = { cp, mate, bestmove: bm, pv: info.pv };
+        const r = { cp, mate, bestmove: bm, pv: info.pv, depth: info.depth || 0 };
         this.res(r);
         this.res = null;
       }
@@ -88,7 +93,7 @@ class Engine {
       // time cap: stop the search after 600ms so analysis stays fast
       this.stopTimer = setTimeout(() => {
         this.worker.postMessage("stop");
-      }, 1000);
+      }, 2000);
       // watchdog: never hang on a single position
       setTimeout(() => {
         if (this.res === resolve) {
@@ -100,9 +105,9 @@ class Engine {
               mate = info.val;
               cp = info.val > 0 ? 10000 - info.val * 10 : -10000 - info.val * 10;
             } else cp = info.val;
-            resolve({ cp, mate, bestmove: "", pv: info.pv });
+            resolve({ cp, mate, bestmove: "", pv: info.pv, depth: info.depth || 0 });
           } else {
-            resolve({ cp: 0, mate: null, bestmove: "", pv: "" });
+            resolve({ cp: 0, mate: null, bestmove: "", pv: "", depth: 0 });
           }
         }
       }, dep * 2000 + 30000);
@@ -112,6 +117,22 @@ class Engine {
   }
 }
 let engine = null;
+
+// Prefer the strong Stockfish 19 (wasm); if it fails to boot, fall back to the bundled asm.js engine.
+async function createEngine() {
+  function tryBoot(url) {
+    return new Promise((resolve) => {
+      let eng;
+      try { eng = new Engine(url); } catch (e) { resolve(null); return; }
+      const to = setTimeout(() => { try { eng.worker.terminate(); } catch (e) {} resolve(null); }, 5000);
+      eng.worker.addEventListener("error", () => { clearTimeout(to); resolve(null); });
+      const check = setInterval(() => {
+        if (eng.ready) { clearInterval(check); clearTimeout(to); resolve(eng); }
+      }, 100);
+    });
+  }
+  return (await tryBoot("lib/stockfish-19-lite-single.js")) || (await tryBoot("lib/stockfish.js"));
+}
 
 // ---------- helpers ----------
 function stmWhite(fen) { return fen.split(" ")[1] === "w"; }
@@ -212,6 +233,7 @@ function render() {
   renderEval();
   renderMoveList();
   drawGraph();
+  $("board").classList.toggle("free-drag", freeMode);
 }
 
 // ---------- eval graph ----------
@@ -521,15 +543,20 @@ async function analyze() {
   const n = positions.length;
   evalsStm = new Array(n);
   bests = new Array(n);
+  srcs = new Array(n);
   for (let i = 0; i < n; i++) {
     if (abortAnalysis) break;
-    let r = terminalEval(positions[i]) || (await cloudEval(positions[i]));
+    let r = terminalEval(positions[i]);
+    if (r) r.src = "terminal";
+    if (!r) { r = await cloudEval(positions[i]); if (r) r.src = "cloud"; }
     if (!r) {
-      if (!engine) engine = new Engine();
+      if (!engine) engine = await createEngine();
       r = await engine.evaluate(positions[i], depth);
+      r.src = "engine";
     }
     evalsStm[i] = { cp: r.cp, mate: r.mate };
     bests[i] = r.bestmove;
+    srcs[i] = r.src + (r.depth ? "@" + r.depth : "");
     $("progress-fill").style.width = ((i + 1) / n * 100) + "%";
     $("progress-text").textContent = "بيحلل... " + (i + 1) + " من " + n;
     if (i === currentPly) renderEval();
@@ -546,7 +573,7 @@ async function analyze() {
   classes = [];
   for (let i = 0; i < sans.length; i++) classes.push(classify(i));
   analyzed = true;
-  window.__dbg = { sans, ucis, bests, evalsStm, classes };
+  window.__dbg = { sans, ucis, bests, evalsStm, classes, srcs };
   computeAccuracy();
   $("progress-wrap").classList.add("hidden");
   render();
@@ -571,6 +598,7 @@ function toggleFree() {
 
 function onBoardClick(e) {
   if (!freeMode) return;
+  if (suppressClick) return;
   const div = e.target.closest(".square");
   if (!div) return;
   const sq = div.dataset.square;
@@ -610,6 +638,69 @@ function selectFree(sq) {
       }
     }
   }
+}
+
+// ---------- drag & drop (free board) ----------
+function initDrag() {
+  const board = $("board");
+  board.addEventListener("pointerdown", (e) => {
+    if (!freeMode || !freeGame) return;
+    const div = e.target.closest(".square");
+    if (!div) return;
+    const sq = div.dataset.square;
+    const piece = freeGame.get(sq);
+    if (!piece || piece.color !== freeGame.turn()) return;
+    dragInfo = { from: sq, x0: e.clientX, y0: e.clientY, moved: false, img: null };
+  });
+  document.addEventListener("pointermove", (e) => {
+    if (!dragInfo) return;
+    if (!dragInfo.moved) {
+      if (Math.hypot(e.clientX - dragInfo.x0, e.clientY - dragInfo.y0) < 6) return;
+      dragInfo.moved = true;
+      const src = squareDivs.find((d) => d.dataset.square === dragInfo.from);
+      const pieceImg = src && src.querySelector(".piece");
+      if (pieceImg) {
+        const ghost = pieceImg.cloneNode();
+        ghost.classList.add("drag-ghost");
+        document.body.appendChild(ghost);
+        dragInfo.img = ghost;
+        pieceImg.style.opacity = "0.25";
+        dragInfo.orig = pieceImg;
+      }
+    }
+    if (dragInfo.img) {
+      const rect = $("board").getBoundingClientRect();
+      const size = rect.width / 8;
+      dragInfo.img.style.width = size + "px";
+      dragInfo.img.style.height = size + "px";
+      dragInfo.img.style.left = (e.clientX - size / 2) + "px";
+      dragInfo.img.style.top = (e.clientY - size / 2) + "px";
+    }
+  });
+  document.addEventListener("pointerup", (e) => {
+    if (!dragInfo) return;
+    const d = dragInfo;
+    dragInfo = null;
+    if (d.img) d.img.remove();
+    if (d.orig) d.orig.style.opacity = "";
+    if (!d.moved) return; // plain click: the board click handler owns selection
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 80);
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const div = el && el.closest ? el.closest(".square") : null;
+    const to = div && div.dataset.square ? div.dataset.square : null;
+    if (to && to !== d.from) {
+      ensureAudio();
+      const targets = freeGame.moves({ square: d.from, verbose: true });
+      const t = targets.find((m) => m.to === to);
+      if (t) {
+        const mv = freeGame.move({ from: d.from, to, promotion: "q" });
+        playSound(soundForSan(mv.san || ""));
+      }
+    }
+    clearFree();
+    render();
+  });
 }
 
 function clearFree() { freeSelected = null; }
@@ -724,6 +815,7 @@ function loadGame() {
 
 // ---------- init ----------
 buildBoard();
+initDrag();
 loadGame();
 if (params.get("free")) {
   // primary free-board entry from the home page: always a fresh free board

@@ -358,3 +358,6 @@ textarea#pgn-input {
 .mv-badge.inaccuracy { background: var(--inaccuracy); }
 .mv-badge.mistake { background: var(--mistake); }
 .mv-badge.blunder { background: var(--blunder); color: #fff; }
+
+#board.free-drag { touch-action: none; cursor: grab; }
+.drag-ghost { position: fixed; z-index: 300; pointer-events: none; opacity: .95; }
