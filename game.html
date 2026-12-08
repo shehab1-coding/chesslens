@@ -51,6 +51,12 @@
         <div class="player-row black-player"><span class="player-name" id="black-name">-</span><span class="player-acc" id="black-acc"></span></div>
         <div class="player-row white-player"><span class="player-name" id="white-name">-</span><span class="player-acc" id="white-acc"></span></div>
       </div>
+      <div class="graph-card card hidden" id="graph-card">
+        <div class="moves-head">شكل الماتش</div>
+        <canvas id="eval-graph" width="600" height="90"></canvas>
+        <div class="report-line" id="white-report"></div>
+        <div class="report-line" id="black-report"></div>
+      </div>
       <div class="moves-card card">
         <div class="moves-head">النقلات</div>
         <div id="moves-list" dir="ltr"></div>

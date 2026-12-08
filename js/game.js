@@ -3,9 +3,11 @@ import { COACH_PHRASES, coachLine } from "./coach.js";
 
 const $ = (id) => document.getElementById(id);
 const PIECE_IMG = { p: "P", n: "N", b: "B", r: "R", q: "Q", k: "K" };
-const CLS_LABEL = { best: "!!", excellent: "!", good: "✓", inaccuracy: "?!", mistake: "?", blunder: "??" };
+const CLS_LABEL = { best: "أفضل", excellent: "ممتازة", good: "كويسة", inaccuracy: "عدم دقة", mistake: "خطأ", blunder: "فادحة" };
+const SAN_GLYPH = { best: "!!", excellent: "!", good: "", inaccuracy: "?!", mistake: "?", blunder: "??" };
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const DEMO_PGN = '[Event "ماتش تجريبي"]\n[White "الأبيض"]\n[Black "الأسود"]\n[Result "1-0"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0';
+const DEMO2_PGN = '[Event "ماتش تجريبي 2"]\n[White "الأبيض"]\n[Black "الأسود"]\n[Result "1-0"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. a3 Bc5 5. Qxf7# 1-0';
 
 // ---------- state ----------
 let meta = null;
@@ -19,14 +21,14 @@ let analyzing = false;
 let abortAnalysis = false;
 let evalsStm = [];       // per position: {cp, mate} from side-to-move perspective
 let bests = [];          // best move UCI per position
-let classes = [];        // classification per move
+let classes = [];        // per move: {cls, tag} - tag: missed_mate | mate_delivered | doomed | only_move | best_bad | null
 let freeMode = false;
 let freeGame = null;
 let freeSelected = null;
-let depth = 11;
+let depth = 13;
 
 const params = new URLSearchParams(location.search);
-if (params.get("depth")) depth = parseInt(params.get("depth"), 10) || 11;
+if (params.get("depth")) depth = parseInt(params.get("depth"), 10) || 13;
 
 // ---------- engine ----------
 class Engine {
@@ -39,8 +41,10 @@ class Engine {
   }
   onMsg(line) {
     if (line.startsWith("info ")) {
+      if (/lowerbound|upperbound/.test(line)) return; // aspiration-window bounds are not real evals
       if (/info depth 0 score mate 0/.test(line)) {
         // side to move is checkmated or stalemated: stockfish.js sends no bestmove here
+        if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
         if (this.res) {
           const r = { cp: -10000, mate: 0, bestmove: "(none)", pv: "" };
           this.res(r);
@@ -82,7 +86,7 @@ class Engine {
       // time cap: stop the search after 600ms so analysis stays fast
       this.stopTimer = setTimeout(() => {
         this.worker.postMessage("stop");
-      }, 600);
+      }, 1000);
       // watchdog: never hang on a single position
       setTimeout(() => {
         if (this.res === resolve) {
@@ -193,6 +197,50 @@ function render() {
   renderArrow();
   renderEval();
   renderMoveList();
+  drawGraph();
+}
+
+// ---------- eval graph ----------
+function whiteWpAt(i) {
+  if (!evalsStm[i]) return null;
+  const cp = stmWhite(positions[i]) ? evalsStm[i].cp : -evalsStm[i].cp;
+  return winPercentWhite(clampCp(cp));
+}
+
+function drawGraph() {
+  const card = $("graph-card");
+  if (!card) return;
+  if (!analyzed || freeMode || !evalsStm.length) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  const cv = $("eval-graph");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  const n = evalsStm.length;
+  ctx.fillStyle = "#312e2b";
+  ctx.fillRect(0, 0, W, H);
+  // white area: height = white win% at each ply
+  ctx.beginPath();
+  ctx.moveTo(0, H);
+  for (let i = 0; i < n; i++) {
+    const wp = whiteWpAt(i);
+    const x = n === 1 ? 0 : (i / (n - 1)) * W;
+    ctx.lineTo(x, H * (1 - (wp === null ? 50 : wp) / 100));
+  }
+  ctx.lineTo(W, H);
+  ctx.closePath();
+  ctx.fillStyle = "#f5f5f4";
+  ctx.fill();
+  // midline
+  ctx.strokeStyle = "rgba(0,0,0,.25)";
+  ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+  // current-ply marker
+  if (currentPly > 0 && n > 1) {
+    const x = (currentPly / (n - 1)) * W;
+    ctx.strokeStyle = "#e8902a";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    ctx.lineWidth = 1;
+  }
 }
 
 function markSquare(sq, cls) {
@@ -205,8 +253,8 @@ function renderArrow() {
   const svg = $("arrows");
   svg.innerHTML = "";
   if (freeMode || !analyzed || currentPly === 0) return;
-  const cls = classes[currentPly - 1];
-  if (!cls || cls === "best") return;
+  const c = classes[currentPly - 1];
+  if (!c || c.cls === "best") return;
   const u = bests[currentPly - 1];
   if (!u || u.length < 4 || u === "(none)") return;
   const a = squareToXY(u.slice(0, 2));
@@ -270,13 +318,14 @@ function moveButton(ply) {
   btn.type = "button";
   btn.className = "mv" + (currentPly === ply + 1 && !freeMode ? " current" : "");
   const span = document.createElement("span");
-  span.textContent = sans[ply];
+  const glyph = analyzed && classes[ply] ? SAN_GLYPH[classes[ply].cls] : "";
+  span.textContent = sans[ply] + glyph;
   btn.appendChild(span);
   if (analyzed && classes[ply]) {
     const b = document.createElement("span");
-    b.className = "badge " + classes[ply];
-    b.title = clsName(classes[ply]);
-    b.textContent = CLS_LABEL[classes[ply]];
+    b.className = "badge " + classes[ply].cls;
+    b.title = clsName(classes[ply].cls);
+    b.textContent = CLS_LABEL[classes[ply].cls];
     btn.appendChild(b);
   }
   btn.addEventListener("click", () => {
@@ -299,31 +348,54 @@ function updateCoach() {
   if (!analyzed) return;
   if (currentPly === 0) { setCoach("دي بداية الماتش. دوس قدام عشان تمشي في النقلات."); return; }
   const ply = currentPly - 1;
-  const cls = classes[ply];
-  if (!cls) return;
+  const c = classes[ply];
+  if (!c) return;
   let bestSan = "";
   try {
-    const c = new Chess(positions[ply]);
+    const ch = new Chess(positions[ply]);
     const u = bests[ply];
     if (u && u.length >= 4 && u !== "(none)") {
-      bestSan = c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || "q" }).san;
+      bestSan = ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || "q" }).san;
     }
   } catch (e) { bestSan = ""; }
-  setCoach(coachLine(cls, ply, sans[ply], bestSan) + " (" + clsName(cls) + ")");
+  const key = c.tag || c.cls;
+  setCoach(coachLine(key, ply, sans[ply], bestSan) + " (" + clsName(c.cls) + ")");
 }
 
 // ---------- analysis ----------
+function moverWp(cp) { return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1); }
+
 function classify(ply) {
-  const before = evalsStm[ply].cp;
-  const after = -evalsStm[ply + 1].cp;
-  let loss = before - after;
-  if (loss < 0) loss = 0;
-  if (ucis[ply] === bests[ply]) return "best";
-  if (loss <= 10) return "excellent";
-  if (loss <= 30) return "good";
-  if (loss <= 80) return "inaccuracy";
-  if (loss <= 200) return "mistake";
-  return "blunder";
+  const before = evalsStm[ply];
+  const afterOpp = evalsStm[ply + 1];
+  const after = {
+    cp: -afterOpp.cp,
+    mate: afterOpp.mate === null || afterOpp.mate === undefined ? null : -afterOpp.mate,
+  };
+  let wpLoss = moverWp(before.cp) - moverWp(after.cp);
+  if (wpLoss < 0) wpLoss = 0;
+  const isBest = ucis[ply] === bests[ply];
+  // mate awareness
+  if (before.mate !== null && before.mate > 0) {
+    if (after.mate !== null && after.mate >= 0) return { cls: "best", tag: "mate_delivered" };
+    if (after.cp < -100) return { cls: "blunder", tag: "missed_mate" };
+    return { cls: "mistake", tag: "missed_mate" };
+  }
+  if (after.mate !== null && after.mate < 0) {
+    if (before.mate !== null && before.mate < 0) return { cls: isBest ? "best" : "good", tag: "doomed" };
+    if (isBest) return { cls: "best", tag: "best_bad" };
+    return { cls: wpLoss > 12 ? "blunder" : "mistake", tag: "allowed_mate" };
+  }
+  if (isBest) {
+    if (after.cp <= -400) return { cls: "best", tag: "best_bad" };
+    if (before.cp <= -250) return { cls: "best", tag: "only_move" };
+    return { cls: "best", tag: null };
+  }
+  if (wpLoss <= 2) return { cls: "excellent", tag: before.cp <= -250 ? "only_move" : null };
+  if (wpLoss <= 5) return { cls: "good", tag: null };
+  if (wpLoss <= 12) return { cls: "inaccuracy", tag: null };
+  if (wpLoss <= 25) return { cls: "mistake", tag: null };
+  return { cls: "blunder", tag: null };
 }
 
 function computeAccuracy() {
@@ -340,12 +412,53 @@ function computeAccuracy() {
     const acc = Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * avg) - 3.1669));
     $(side ? "white-acc" : "black-acc").textContent = count ? "دقة " + acc.toFixed(1) + "%" : "";
   }
+  // per-side classification report
+  const ORDER = ["best", "excellent", "good", "inaccuracy", "mistake", "blunder"];
+  const NAMES = { best: "أفضل نقلة", excellent: "ممتازة", good: "كويسة", inaccuracy: "عدم دقة", mistake: "خطأ", blunder: "غلطة فادحة" };
+  for (const side of [true, false]) {
+    const counts = {};
+    for (let i = 0; i < sans.length; i++) {
+      if (stmWhite(positions[i]) !== side) continue;
+      const c = classes[i];
+      if (c) counts[c.cls] = (counts[c.cls] || 0) + 1;
+    }
+    const parts = ORDER.filter((k) => counts[k]).map((k) => NAMES[k] + " " + counts[k]);
+    $(side ? "white-report" : "black-report").textContent = parts.length ? (side ? "الأبيض: " : "الأسود: ") + parts.join(" · ") : "";
+  }
+}
+
+function terminalEval(fen) {
+  const ch = new Chess(fen);
+  if (ch.isCheckmate()) return { cp: -10000, mate: 0, bestmove: "(none)", pv: "" };
+  if (ch.isStalemate() || ch.isDraw()) return { cp: 0, mate: null, bestmove: "(none)", pv: "" };
+  return null;
+}
+
+async function cloudEval(fen) {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch("https://lichess.org/api/cloud-eval?fen=" + encodeURIComponent(fen) + "&multiPv=1", { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const j = await res.json();
+    if (!j.pvs || !j.pvs[0]) return null;
+    const pv = j.pvs[0];
+    const white = stmWhite(fen);
+    let cp, mate = null;
+    if (pv.mate !== undefined && pv.mate !== null) {
+      mate = white ? pv.mate : -pv.mate; // lichess cp/mate are from White's perspective
+      cp = mate > 0 ? 10000 - Math.abs(mate) * 10 : -10000 + Math.abs(mate) * 10;
+    } else {
+      cp = white ? pv.cp : -pv.cp;
+    }
+    return { cp, mate, bestmove: (pv.moves || "").split(" ")[0] || "", pv: pv.moves || "" };
+  } catch (e) { return null; }
 }
 
 async function analyze() {
   if (analyzing) { abortAnalysis = true; return; }
   if (analyzed) { setCoach(coachLine("done", 0)); return; }
-  if (!engine) engine = new Engine();
   analyzing = true;
   abortAnalysis = false;
   const btn = $("analyze-btn");
@@ -357,7 +470,11 @@ async function analyze() {
   bests = new Array(n);
   for (let i = 0; i < n; i++) {
     if (abortAnalysis) break;
-    const r = await engine.evaluate(positions[i], depth);
+    let r = terminalEval(positions[i]) || (await cloudEval(positions[i]));
+    if (!r) {
+      if (!engine) engine = new Engine();
+      r = await engine.evaluate(positions[i], depth);
+    }
     evalsStm[i] = { cp: r.cp, mate: r.mate };
     bests[i] = r.bestmove;
     $("progress-fill").style.width = ((i + 1) / n * 100) + "%";
@@ -376,6 +493,7 @@ async function analyze() {
   classes = [];
   for (let i = 0; i < sans.length; i++) classes.push(classify(i));
   analyzed = true;
+  window.__dbg = { sans, ucis, bests, evalsStm, classes };
   computeAccuracy();
   $("progress-wrap").classList.add("hidden");
   render();
@@ -390,7 +508,7 @@ function toggleFree() {
     freeGame = new Chess();
     freeSelected = null;
     $("free-toggle").textContent = "ارجع للماتش";
-    setCoach("رقعة حرة: العب أي نقلات قانونية وانت مرتاح. لما تخلص دوس \"ارجع للماتش\".");
+    setCoach("رقعة حرة: دوس على أي قطعة وبعدين على المربع اللي عايز تحركها عليه. لما تخلص دوس \"ارجع للماتش\".");
   } else {
     $("free-toggle").textContent = "رقعة حرة";
     updateCoach();
@@ -455,7 +573,7 @@ function loadGame() {
   let raw = null;
   if (demo) {
     meta = { white: "الأبيض", black: "الأسود", whiteElo: "", blackElo: "", result: "1-0", site: "demo" };
-    raw = DEMO_PGN;
+    raw = demo === "2" ? DEMO2_PGN : DEMO_PGN;
   } else {
     try { raw = sessionStorage.getItem("chesslens.game"); } catch (e) { raw = null; }
     if (raw) { meta = JSON.parse(raw); raw = meta.pgn; }
@@ -506,7 +624,7 @@ if (params.get("free")) {
   $("free-toggle").classList.add("hidden");
   $("analyze-btn").classList.add("hidden");
   document.querySelector(".nav-btns").classList.add("hidden");
-  setCoach("رقعة حرة: دوس على أي قطعة وحركها. النقلات كلها قانونية.");
+  setCoach("دي رقعة حرة: دوس على أي قطعة عشان تشوف نقلاتها الممكنة، وبعدين دوس على المربع اللي عايز تحطها فيه. جرّب براحتك، مفيش غلط هنا.");
 }
 render();
 
@@ -517,6 +635,12 @@ $("nav-end").addEventListener("click", () => goTo(sans.length));
 $("flip-btn").addEventListener("click", () => { orientation = orientation === "w" ? "b" : "w"; render(); });
 $("free-toggle").addEventListener("click", toggleFree);
 $("analyze-btn").addEventListener("click", analyze);
+$("eval-graph").addEventListener("click", (e) => {
+  if (!analyzed || !evalsStm.length) return;
+  const r = e.target.getBoundingClientRect();
+  const frac = (e.clientX - r.left) / r.width;
+  goTo(Math.max(0, Math.min(sans.length, Math.round(frac * (evalsStm.length - 1)))));
+});
 
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
