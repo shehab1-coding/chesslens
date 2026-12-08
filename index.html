@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChessLens — محلل الشطرنج</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <img src="coach.svg" class="mascot-lg" alt="ستوك فش المصري">
+    <h1>ChessLens</h1>
+    <p class="tagline">حلل ماتشاتك نقلة نقلة مع ستوك فش المصري</p>
+  </header>
+
+  <main class="home-main">
+    <section class="card">
+      <h2>هات ماتشاتك</h2>
+      <div class="site-toggle">
+        <button id="site-chesscom" class="site-btn active" type="button">Chess.com</button>
+        <button id="site-lichess" class="site-btn" type="button">Lichess</button>
+      </div>
+      <div class="input-row">
+        <input id="username" type="text" placeholder="اسم المستخدم" autocomplete="off" spellcheck="false">
+        <button id="fetch-games" class="btn primary" type="button">هات آخر 10 ماتشات</button>
+      </div>
+      <p class="hint">من غير أي تسجيل دخول، الموقع بيجيب ماتشاتك العامة باسم المستخدم بس.</p>
+      <p class="error hidden" id="home-error"></p>
+    </section>
+
+    <section id="games-section" class="hidden">
+      <h2>اختار ماتش</h2>
+      <div id="games-list"></div>
+    </section>
+
+    <section class="card">
+      <h2>أو الصق ماتش (PGN)</h2>
+      <textarea id="pgn-input" rows="6" dir="ltr" placeholder="1. e4 e5 2. Nf3 Nc6 ..."></textarea>
+      <button id="open-pgn" class="btn primary" type="button">افتح الماتش</button>
+      <p class="error hidden" id="pgn-error"></p>
+    </section>
+  </main>
+
+  <footer class="site-footer">ChessLens — تحليل مجاني بالكامل، شغال جوه المتصفح من غير سيرفر</footer>
+  <script type="module" src="js/home.js"></script>
+</body>
+</html>

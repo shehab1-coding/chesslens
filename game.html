@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChessLens — تحليل الماتش</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="game-topbar">
+    <a href="index.html" class="back-link">← رجوع</a>
+    <div class="game-title" id="game-title">ChessLens</div>
+    <button id="flip-btn" class="btn ghost" type="button" title="اقلب الرقعة">⇅ اقلب</button>
+  </header>
+
+  <main class="game-layout">
+    <section class="board-area">
+      <div class="board-and-eval">
+        <div class="eval-col">
+          <div class="eval-bar"><div class="eval-fill" id="eval-fill"></div><span class="eval-num" id="eval-num">0.0</span></div>
+        </div>
+        <div class="board-wrap" id="board-wrap">
+          <div id="board"></div>
+          <svg id="arrows" viewBox="0 0 8 8"></svg>
+        </div>
+      </div>
+      <div class="controls">
+        <div class="nav-btns">
+          <button id="nav-start" class="btn icon" type="button" title="البداية">⏮</button>
+          <button id="nav-prev" class="btn icon" type="button" title="اللي فات">◀</button>
+          <button id="nav-next" class="btn icon" type="button" title="اللي بعده">▶</button>
+          <button id="nav-end" class="btn icon" type="button" title="النهاية">⏭</button>
+        </div>
+        <div class="action-btns">
+          <button id="free-toggle" class="btn ghost" type="button">رقعة حرة</button>
+          <button id="analyze-btn" class="btn primary" type="button">حلل الماتش</button>
+        </div>
+      </div>
+      <div class="progress hidden" id="progress-wrap">
+        <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+        <span id="progress-text">بيحلل...</span>
+      </div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="coach-card card">
+        <img src="coach.svg" class="mascot" alt="ستوك فش المصري">
+        <div class="bubble" id="coach-bubble">أهلًا! أنا ستوك فش المصري. دوس "حلل الماتش" وهقولك على كل نقلة رأيي فيها.</div>
+      </div>
+      <div class="players-card card" id="players-card">
+        <div class="player-row black-player"><span class="player-name" id="black-name">-</span><span class="player-acc" id="black-acc"></span></div>
+        <div class="player-row white-player"><span class="player-name" id="white-name">-</span><span class="player-acc" id="white-acc"></span></div>
+      </div>
+      <div class="moves-card card">
+        <div class="moves-head">النقلات</div>
+        <div id="moves-list" dir="ltr"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="js/game.js"></script>
+</body>
+</html>
