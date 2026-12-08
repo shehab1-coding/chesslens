@@ -3,11 +3,13 @@ import { COACH_PHRASES, coachLine } from "./coach.js";
 
 const $ = (id) => document.getElementById(id);
 const PIECE_IMG = { p: "P", n: "N", b: "B", r: "R", q: "Q", k: "K" };
-const CLS_LABEL = { best: "أفضل", excellent: "ممتازة", good: "كويسة", inaccuracy: "عدم دقة", mistake: "خطأ", blunder: "فادحة" };
-const SAN_GLYPH = { best: "!!", excellent: "!", good: "", inaccuracy: "?!", mistake: "?", blunder: "??" };
+const CLS_LABEL = { brilliant: "عبقرية", best: "أفضل", excellent: "ممتازة", good: "كويسة", inaccuracy: "عدم دقة", mistake: "خطأ", blunder: "فادحة" };
+const SAN_GLYPH = { brilliant: "!!", best: "★", excellent: "!", good: "", inaccuracy: "?!", mistake: "?", blunder: "??" };
+const BOARD_GLYPH = { brilliant: "!!", best: "★", excellent: "!", good: "👍", inaccuracy: "?!", mistake: "?", blunder: "??" };
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const DEMO_PGN = '[Event "ماتش تجريبي"]\n[White "الأبيض"]\n[Black "الأسود"]\n[Result "1-0"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0';
 const DEMO2_PGN = '[Event "ماتش تجريبي 2"]\n[White "الأبيض"]\n[Black "الأسود"]\n[Result "1-0"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. a3 Bc5 5. Qxf7# 1-0';
+const DEMO3_PGN = '[Event "ماتش تجريبي 3"]\n[White "الأبيض"]\n[Black "الأسود"]\n[Result "1-0"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 d5 5. exd5 Nxd5 6. Nxf7 Kxf7 7. Qf3+ Ke6 8. Nc3 Ncb4 1-0';
 
 // ---------- state ----------
 let meta = null;
@@ -194,6 +196,18 @@ function render() {
     markSquare(u.slice(2, 4), "last-move");
   }
   if (freeMode && freeSelected) markSquare(freeSelected, "selected");
+  // classification badge on the destination square of the current move (chess.com style)
+  if (analyzed && !freeMode && currentPly > 0 && classes[currentPly - 1]) {
+    const toSq = ucis[currentPly - 1].slice(2, 4);
+    const div = squareDivs.find((d) => d.dataset.square === toSq);
+    if (div) {
+      const c = classes[currentPly - 1];
+      const bd = document.createElement("span");
+      bd.className = "mv-badge " + c.cls;
+      bd.textContent = BOARD_GLYPH[c.cls] || "";
+      div.appendChild(bd);
+    }
+  }
   renderArrow();
   renderEval();
   renderMoveList();
@@ -338,7 +352,7 @@ function moveButton(ply) {
 }
 
 function clsName(cls) {
-  return { best: "أفضل نقلة", excellent: "ممتازة", good: "كويسة", inaccuracy: "عدم دقة", mistake: "خطأ", blunder: "غلطة فادحة" }[cls] || "";
+  return { brilliant: "نقلة عبقرية", best: "أفضل نقلة", excellent: "ممتازة", good: "كويسة", inaccuracy: "عدم دقة", mistake: "خطأ", blunder: "غلطة فادحة" }[cls] || "";
 }
 
 // ---------- coach ----------
@@ -365,6 +379,42 @@ function updateCoach() {
 // ---------- analysis ----------
 function moverWp(cp) { return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1); }
 
+const PIECE_VAL = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 0 };
+
+function isSacrifice(ply) {
+  // chess.com-style: the moved piece (minor or heavier) is left where the opponent can take it,
+  // and the move was not a trade or recapture of equal value
+  const sanMove = sans[ply];
+  if (!sanMove || sanMove[0] === "O") return false; // castling
+  const u = ucis[ply];
+  if (u.length > 4) return false; // promotion
+  const moverColor = stmWhite(positions[ply]) ? "w" : "b";
+  const to = u.slice(2, 4);
+  const ch = new Chess(positions[ply + 1]);
+  const piece = ch.get(to);
+  if (!piece || piece.color !== moverColor) return false;
+  if ((PIECE_VAL[piece.type] || 0) < 300) return false; // pawn moves are not sacrifices
+  const canBeTaken = ch.moves({ verbose: true }).some((m) => m.to === to && m.captured);
+  if (!canBeTaken) return false;
+  if (sanMove.includes("x")) {
+    // exclude trades: we captured material worth about as much as the piece we expose
+    const opp = moverColor === "w" ? "b" : "w";
+    const oppDrop = materialFor(positions[ply], opp) - materialFor(positions[ply + 1], opp);
+    if (oppDrop >= (PIECE_VAL[piece.type] || 0) - 100) return false;
+    // exclude pure recaptures: the opponent just captured on this same square
+    const prev = sans[ply - 1] || "";
+    if (prev.includes("x") && ucis[ply - 1] && ucis[ply - 1].slice(2, 4) === to) return false;
+  }
+  return true;
+}
+
+function materialFor(fen, color) {
+  const ch = new Chess(fen);
+  let s = 0;
+  for (const row of ch.board()) for (const c of row) if (c && c.color === color) s += PIECE_VAL[c.type] || 0;
+  return s;
+}
+
 function classify(ply) {
   const before = evalsStm[ply];
   const afterOpp = evalsStm[ply + 1];
@@ -385,6 +435,9 @@ function classify(ply) {
     if (before.mate !== null && before.mate < 0) return { cls: isBest ? "best" : "good", tag: "doomed" };
     if (isBest) return { cls: "best", tag: "best_bad" };
     return { cls: wpLoss > 12 ? "blunder" : "mistake", tag: "allowed_mate" };
+  }
+  if (isBest && wpLoss <= 2 && before.mate === null && before.cp > -150 && moverWp(before.cp) <= 97 && isSacrifice(ply)) {
+    return { cls: "brilliant", tag: after.mate !== null && after.mate > 0 ? "brilliant_mate" : null };
   }
   if (isBest) {
     if (after.cp <= -400) return { cls: "best", tag: "best_bad" };
@@ -413,8 +466,8 @@ function computeAccuracy() {
     $(side ? "white-acc" : "black-acc").textContent = count ? "دقة " + acc.toFixed(1) + "%" : "";
   }
   // per-side classification report
-  const ORDER = ["best", "excellent", "good", "inaccuracy", "mistake", "blunder"];
-  const NAMES = { best: "أفضل نقلة", excellent: "ممتازة", good: "كويسة", inaccuracy: "عدم دقة", mistake: "خطأ", blunder: "غلطة فادحة" };
+  const ORDER = ["brilliant", "best", "excellent", "good", "inaccuracy", "mistake", "blunder"];
+  const NAMES = { brilliant: "عبقرية", best: "أفضل نقلة", excellent: "ممتازة", good: "كويسة", inaccuracy: "عدم دقة", mistake: "خطأ", blunder: "غلطة فادحة" };
   for (const side of [true, false]) {
     const counts = {};
     for (let i = 0; i < sans.length; i++) {
@@ -531,7 +584,9 @@ function onBoardClick(e) {
   const targets = freeGame.moves({ square: freeSelected, verbose: true });
   const t = targets.find((m) => m.to === sq);
   if (t) {
-    freeGame.move({ from: freeSelected, to: sq, promotion: "q" });
+    ensureAudio();
+    const mv = freeGame.move({ from: freeSelected, to: sq, promotion: "q" });
+    playSound(soundForSan(mv.san || ""));
     clearFree();
     render();
     return;
@@ -560,9 +615,67 @@ function selectFree(sq) {
 function clearFree() { freeSelected = null; }
 
 // ---------- navigation ----------
+// ---------- sounds ----------
+let audioCtx = null;
+function ensureAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; }
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+}
+function tone(freq, at, dur, vol) {
+  const t = audioCtx.currentTime + at;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.connect(g); g.connect(audioCtx.destination);
+  o.type = "sine";
+  o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+function playSound(kind) {
+  if (!audioCtx || audioCtx.state !== "running") return;
+  if (kind === "capture") { tone(150, 0, 0.12, 0.22); tone(90, 0.02, 0.1, 0.15); }
+  else if (kind === "check") { tone(540, 0, 0.12, 0.16); tone(680, 0.07, 0.14, 0.14); }
+  else if (kind === "end") { tone(330, 0, 0.22, 0.2); tone(262, 0.16, 0.3, 0.18); tone(196, 0.32, 0.4, 0.16); }
+  else { tone(230, 0, 0.07, 0.13); } // normal move
+}
+function playBrilliantSting() {
+  // chess.com-style voice sting, generated in the browser (no ripped assets)
+  try {
+    if (window.speechSynthesis) {
+      const u = new SpeechSynthesisUtterance("برليانت!");
+      u.lang = "ar-EG";
+      u.rate = 0.95;
+      u.pitch = 1.15;
+      u.volume = 0.9;
+      const arVoice = speechSynthesis.getVoices().find((v) => v.lang && v.lang.toLowerCase().startsWith("ar"));
+      if (arVoice) u.voice = arVoice;
+      speechSynthesis.cancel();
+      speechSynthesis.speak(u);
+    }
+  } catch (e) { /* TTS unavailable: sparkle still plays */ }
+  if (audioCtx && audioCtx.state === "running") {
+    tone(523, 0, 0.12, 0.12); tone(659, 0.09, 0.12, 0.12); tone(784, 0.18, 0.22, 0.14);
+  }
+}
+function soundForSan(san) {
+  if (/#/.test(san)) return "end";
+  if (/\+/.test(san)) return "check";
+  if (/x/.test(san)) return "capture";
+  return "move";
+}
+
 function goTo(ply) {
   if (freeMode) return;
-  currentPly = Math.max(0, Math.min(sans.length, ply));
+  const next = Math.max(0, Math.min(sans.length, ply));
+  if (next !== currentPly && next > 0 && sans[next - 1]) {
+    const c = analyzed && classes[next - 1];
+    if (c && c.cls === "brilliant") playBrilliantSting();
+    else playSound(soundForSan(sans[next - 1]));
+  }
+  currentPly = next;
   render();
   updateCoach();
 }
@@ -573,7 +686,7 @@ function loadGame() {
   let raw = null;
   if (demo) {
     meta = { white: "الأبيض", black: "الأسود", whiteElo: "", blackElo: "", result: "1-0", site: "demo" };
-    raw = demo === "2" ? DEMO2_PGN : DEMO_PGN;
+    raw = demo === "2" ? DEMO2_PGN : demo === "3" ? DEMO3_PGN : DEMO_PGN;
   } else {
     try { raw = sessionStorage.getItem("chesslens.game"); } catch (e) { raw = null; }
     if (raw) { meta = JSON.parse(raw); raw = meta.pgn; }
@@ -642,6 +755,7 @@ $("eval-graph").addEventListener("click", (e) => {
   goTo(Math.max(0, Math.min(sans.length, Math.round(frac * (evalsStm.length - 1)))));
 });
 
+document.addEventListener("pointerdown", ensureAudio);
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
   if (e.key === "ArrowRight") goTo(currentPly - 1);
