@@ -43,21 +43,34 @@ class Engine {
     this.ready = false;
     this.res = null;
     this.bestInfo = null;
+    this.syncRes = null;
+    this.dead = false;
+    this.queue = Promise.resolve(); // serializes searches so a stale bestmove can never land in another position's slot
     this.worker.onmessage = (e) => this.onMsg(String(e.data));
+    this.worker.onerror = () => { this.dead = true; };
     this.worker.postMessage("uci");
   }
   onMsg(line) {
     if (line === "uciok") { this.ready = true; return; }
+    if (line === "readyok") {
+      if (this.syncRes) { const r = this.syncRes; this.syncRes = null; r(); }
+      return;
+    }
     if (line.startsWith("info ")) {
       if (/lowerbound|upperbound/.test(line)) return; // aspiration-window bounds are not real evals
       if (/info depth 0 score mate 0/.test(line)) {
-        // side to move is checkmated or stalemated: stockfish.js sends no bestmove here
-        if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
-        if (this.res) {
-          const r = { cp: -10000, mate: 0, bestmove: "(none)", pv: "" };
-          this.res(r);
-          this.res = null;
-        }
+        // side to move is checkmated or stalemated: stockfish.js (fallback) sends no bestmove here.
+        // give a real bestmove a short chance to arrive, then resolve as terminal.
+        setTimeout(() => {
+          if (this.res) {
+            if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
+            if (this.dogTimer) { clearTimeout(this.dogTimer); this.dogTimer = null; }
+            const r = { cp: -10000, mate: 0, bestmove: "(none)", pv: "" };
+            const res = this.res;
+            this.res = null;
+            res(r);
+          }
+        }, 400);
         return;
       }
       const d = line.match(/depth (\d+)/);
@@ -71,6 +84,7 @@ class Engine {
       }
     } else if (line.startsWith("bestmove")) {
       if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
+      if (this.dogTimer) { clearTimeout(this.dogTimer); this.dogTimer = null; }
       const bm = line.split(/\s+/)[1] || "";
       if (this.res) {
         const info = this.bestInfo || { depth: 0, kind: "cp", val: 0, pv: "" };
@@ -87,31 +101,36 @@ class Engine {
       }
     }
   }
-  evaluate(fen, dep) {
+  // wait until the worker has processed everything sent so far (engine idle, no stale output pending)
+  sync() {
     return new Promise((resolve) => {
+      this.syncRes = resolve;
+      this.worker.postMessage("isready");
+    });
+  }
+  evaluate(fen, dep, capMs) {
+    const run = this.queue.then(() => this.evaluateOnce(fen, dep, capMs || 2500));
+    this.queue = run.catch(() => {});
+    return run;
+  }
+  async evaluateOnce(fen, dep, capMs) {
+    if (this.dead) throw new Error("engine dead");
+    await this.sync();
+    return await new Promise((resolve, reject) => {
       this.res = resolve;
       this.bestInfo = null;
-      // time cap: stop the search after 600ms so analysis stays fast
       this.stopTimer = setTimeout(() => {
         this.worker.postMessage("stop");
-      }, 2200);
-      // watchdog: never hang on a single position
-      setTimeout(() => {
-        if (this.res === resolve) {
-          const info = this.bestInfo;
+      }, capMs);
+      // hard watchdog: a search that never answers means the worker is stuck; kill it so the caller rebuilds
+      this.dogTimer = setTimeout(() => {
+        if (this.res) {
           this.res = null;
-          if (info) {
-            let cp, mate = null;
-            if (info.kind === "mate") {
-              mate = info.val;
-              cp = info.val > 0 ? 10000 - info.val * 10 : -10000 - info.val * 10;
-            } else cp = info.val;
-            resolve({ cp, mate, bestmove: "", pv: info.pv, depth: info.depth || 0 });
-          } else {
-            resolve({ cp: 0, mate: null, bestmove: "", pv: "", depth: 0 });
-          }
+          this.dead = true;
+          try { this.worker.terminate(); } catch (e) {}
+          reject(new Error("engine stuck"));
         }
-      }, dep * 2000 + 30000);
+      }, Math.max(20000, dep * 1000));
       this.worker.postMessage("position fen " + fen);
       this.worker.postMessage("go depth " + dep);
     });
@@ -125,7 +144,7 @@ async function createEngine() {
     return new Promise((resolve) => {
       let eng;
       try { eng = new Engine(url); } catch (e) { resolve(null); return; }
-      const to = setTimeout(() => { try { eng.worker.terminate(); } catch (e) {} resolve(null); }, 5000);
+      const to = setTimeout(() => { try { eng.worker.terminate(); } catch (e) {} resolve(null); }, 20000);
       eng.worker.addEventListener("error", () => { clearTimeout(to); resolve(null); });
       const check = setInterval(() => {
         if (eng.ready) { clearInterval(check); clearTimeout(to); resolve(eng); }
@@ -462,6 +481,7 @@ function materialFor(fen, color) {
 function classify(ply) {
   const before = evalsStm[ply];
   const afterOpp = evalsStm[ply + 1];
+  if (!before || !afterOpp) return null; // ungraded position: show nothing rather than a wrong verdict
   const after = {
     cp: -afterOpp.cp,
     mate: afterOpp.mate === null || afterOpp.mate === undefined ? null : -afterOpp.mate,
@@ -469,6 +489,13 @@ function classify(ply) {
   let wpLoss = moverWp(before.cp) - moverWp(after.cp);
   if (wpLoss < 0) wpLoss = 0;
   const isBest = ucis[ply] === bests[ply];
+  // brilliant first: a real sacrifice that is also the engine's top choice is brilliant even when it mates
+  if (isBest && wpLoss <= 2 && before.cp > -150 &&
+      (before.mate === null || before.mate > 0) &&
+      (before.mate !== null || moverWp(before.cp) <= 97) &&
+      isSacrifice(ply)) {
+    return { cls: "brilliant", tag: after.mate !== null && after.mate > 0 ? "brilliant_mate" : null };
+  }
   // mate awareness
   if (before.mate !== null && before.mate > 0) {
     if (after.mate !== null && after.mate >= 0) return { cls: "best", tag: "mate_delivered" };
@@ -479,9 +506,6 @@ function classify(ply) {
     if (before.mate !== null && before.mate < 0) return { cls: isBest ? "best" : "good", tag: "doomed" };
     if (isBest) return { cls: "best", tag: "best_bad" };
     return { cls: wpLoss > 12 ? "blunder" : "mistake", tag: "allowed_mate" };
-  }
-  if (isBest && wpLoss <= 2 && before.mate === null && before.cp > -150 && moverWp(before.cp) <= 97 && isSacrifice(ply)) {
-    return { cls: "brilliant", tag: after.mate !== null && after.mate > 0 ? "brilliant_mate" : null };
   }
   if (isBest) {
     if (after.cp <= -400) return { cls: "best", tag: "best_bad" };
@@ -500,6 +524,7 @@ function computeAccuracy() {
     let sum = 0, count = 0;
     for (let i = 0; i < sans.length; i++) {
       if (stmWhite(positions[i]) !== side) continue;
+      if (!evalsStm[i] || !evalsStm[i + 1]) continue;
       const moverWpBefore = side ? winPercentWhite(clampCp(evalsStm[i].cp)) : 100 - winPercentWhite(clampCp(evalsStm[i].cp));
       const moverWpAfter = side ? winPercentWhite(clampCp(evalsStm[i + 1].cp)) : 100 - winPercentWhite(clampCp(evalsStm[i + 1].cp));
       sum += Math.max(0, moverWpBefore - moverWpAfter);
@@ -553,6 +578,30 @@ async function cloudEval(fen) {
   } catch (e) { return null; }
 }
 
+// engine access with rebuild-on-stuck: a wedged worker is replaced and the position retried once
+async function evalWithEngine(fen, dep, capMs) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (!engine) engine = await createEngine();
+      if (!engine) return null;
+      return await engine.evaluate(fen, dep, capMs);
+    } catch (e) {
+      try { if (engine) engine.worker.terminate(); } catch (e2) {}
+      engine = null;
+    }
+  }
+  return null;
+}
+
+// is u a legal move in fen?
+function isLegalBest(fen, u) {
+  if (!u || u.length < 4 || u === "(none)") return true; // no claim to check
+  try {
+    const ch = new Chess(fen);
+    return !!ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || "q" });
+  } catch (e) { return false; }
+}
+
 async function analyze() {
   if (analyzing) { abortAnalysis = true; return; }
   if (analyzed) { setCoach(coachLine("done", 0)); return; }
@@ -573,9 +622,17 @@ async function analyze() {
     if (r) r.src = "terminal";
     if (!r) { r = await cloudEval(positions[i]); if (r) r.src = "cloud"; }
     if (!r) {
-      if (!engine) engine = await createEngine();
-      r = await engine.evaluate(positions[i], depth);
-      r.src = "engine";
+      r = await evalWithEngine(positions[i], depth, 2500);
+      if (r) r.src = "engine";
+    }
+    if (!r) {
+      evalsStm[i] = null;
+      bests[i] = "";
+      pvs[i] = "";
+      srcs[i] = "bad";
+      $("progress-fill").style.width = ((i + 1) / n * 100) + "%";
+      $("progress-text").textContent = "بيحلل... " + (i + 1) + " من " + n;
+      continue;
     }
     evalsStm[i] = { cp: r.cp, mate: r.mate };
     bests[i] = r.bestmove;
@@ -596,6 +653,36 @@ async function analyze() {
   }
   classes = [];
   for (let i = 0; i < sans.length; i++) classes.push(classify(i));
+  // integrity sweep: an engine-graded position whose best move is ILLEGAL in that position means
+  // eval/bestmove data got crossed between positions - never show it; re-grade those positions.
+  const bad = [];
+  for (let i = 0; i < positions.length; i++) {
+    if (!(srcs[i] || "").startsWith("engine")) continue;
+    if (!isLegalBest(positions[i], bests[i])) bad.push(i);
+  }
+  if (bad.length && !abortAnalysis) {
+    $("progress-wrap").classList.remove("hidden");
+    for (let k = 0; k < bad.length; k++) {
+      if (abortAnalysis) break;
+      const j = bad[k];
+      $("progress-text").textContent = "بيراجع " + (k + 1) + " من " + bad.length;
+      $("progress-fill").style.width = ((k + 1) / bad.length * 100) + "%";
+      const r = await evalWithEngine(positions[j], depth + 6, 5000);
+      if (r && isLegalBest(positions[j], r.bestmove)) {
+        evalsStm[j] = { cp: r.cp, mate: r.mate };
+        bests[j] = r.bestmove;
+        pvs[j] = r.pv || "";
+        srcs[j] = "engine@" + (r.depth || 0) + "!";
+      } else {
+        evalsStm[j] = null;
+        bests[j] = "";
+        pvs[j] = "";
+        srcs[j] = "bad";
+      }
+    }
+    classes = [];
+    for (let i = 0; i < sans.length; i++) classes.push(classify(i));
+  }
   // second pass: re-verify critical moves (mistakes, blunders, brilliants) deeper when the LOCAL engine graded them
   const crit = [];
   for (let i = 0; i < sans.length; i++) {
@@ -604,7 +691,6 @@ async function analyze() {
         ((srcs[i] || "").startsWith("engine") || (srcs[i + 1] || "").startsWith("engine"))) crit.push(i);
   }
   if (crit.length && !abortAnalysis) {
-    if (!engine) engine = await createEngine();
     const todo = crit.slice(0, 12);
     $("progress-wrap").classList.remove("hidden");
     for (let k = 0; k < todo.length; k++) {
@@ -614,11 +700,13 @@ async function analyze() {
       $("progress-fill").style.width = ((k + 1) / todo.length * 100) + "%";
       for (const j of [i, i + 1]) {
         if (j >= positions.length || !(srcs[j] || "").startsWith("engine")) continue;
-        const r = await engine.evaluate(positions[j], depth + 4);
-        evalsStm[j] = { cp: r.cp, mate: r.mate };
-        bests[j] = r.bestmove;
-        pvs[j] = r.pv || "";
-        srcs[j] = "engine@" + (r.depth || 0) + "+";
+        const r = await evalWithEngine(positions[j], depth + 6, 4000);
+        if (r && isLegalBest(positions[j], r.bestmove)) {
+          evalsStm[j] = { cp: r.cp, mate: r.mate };
+          bests[j] = r.bestmove;
+          pvs[j] = r.pv || "";
+          srcs[j] = "engine@" + (r.depth || 0) + "+";
+        }
       }
     }
     classes = [];
@@ -918,3 +1006,4 @@ document.addEventListener("keydown", (e) => {
 if (params.get("auto")) {
   setTimeout(() => { analyze(); }, 300);
 }
+
