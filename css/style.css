@@ -330,6 +330,8 @@ textarea#pgn-input {
   .game-layout { flex-direction: column; }
   .side-panel { width: 100%; }
   .moves-card { max-height: 260px; }
+  .board-wrap { width: min(calc(100vw - 64px), 560px); }
+  .controls { flex-wrap: wrap; justify-content: center; }
 }
 
 .free-card .free-link { display: inline-block; text-decoration: none; margin-top: 10px; }
