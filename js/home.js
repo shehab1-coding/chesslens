@@ -94,6 +94,7 @@ async function fetchChesscom(user) {
         date: new Date(x.end_time * 1000).toLocaleDateString("en-GB"),
         site: "chesscom",
         timeClass: x.time_class,
+        user,
       }));
     }
   }
@@ -119,6 +120,7 @@ async function fetchLichess(user) {
       date: h.Date || "",
       site: "lichess",
       timeClass: h.Event || "",
+      user,
     };
   });
 }
@@ -159,6 +161,7 @@ function renderGames(games) {
       `<span class="players"><span class="names">${esc(g.white)}${eloW} ضد ${esc(g.black)}${eloB}</span>` +
       `<span class="meta">${esc(g.date || "")}</span></span>` +
       `<span class="result-chip">${resultLabel(g)}</span>`;
+    row.title = `${g.white} ضد ${g.black}`;
     row.addEventListener("click", () => openGame(g));
     list.appendChild(row);
   }

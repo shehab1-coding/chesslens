@@ -23,10 +23,10 @@ let classes = [];        // classification per move
 let freeMode = false;
 let freeGame = null;
 let freeSelected = null;
-let depth = 12;
+let depth = 11;
 
 const params = new URLSearchParams(location.search);
-if (params.get("depth")) depth = parseInt(params.get("depth"), 10) || 12;
+if (params.get("depth")) depth = parseInt(params.get("depth"), 10) || 11;
 
 // ---------- engine ----------
 class Engine {
@@ -58,6 +58,7 @@ class Engine {
         }
       }
     } else if (line.startsWith("bestmove")) {
+      if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
       const bm = line.split(/\s+/)[1] || "";
       if (this.res) {
         const info = this.bestInfo || { depth: 0, kind: "cp", val: 0, pv: "" };
@@ -78,6 +79,10 @@ class Engine {
     return new Promise((resolve) => {
       this.res = resolve;
       this.bestInfo = null;
+      // time cap: stop the search after 600ms so analysis stays fast
+      this.stopTimer = setTimeout(() => {
+        this.worker.postMessage("stop");
+      }, 600);
       // watchdog: never hang on a single position
       setTimeout(() => {
         if (this.res === resolve) {
@@ -473,6 +478,10 @@ function loadGame() {
   const replay = new Chess();
   positions = [replay.fen()];
   for (const san of sans) { replay.move(san); positions.push(replay.fen()); }
+  // orient the board toward the user: if they played black, black goes at the bottom
+  if (meta.user && meta.black && String(meta.black).toLowerCase() === String(meta.user).toLowerCase()) {
+    orientation = "b";
+  }
   $("game-title").textContent = (meta.white || "الأبيض") + " ضد " + (meta.black || "الأسود");
   $("white-name").textContent = meta.whiteElo ? meta.white + " (" + meta.whiteElo + ")" : (meta.white || "الأبيض");
   $("black-name").textContent = meta.blackElo ? meta.black + " (" + meta.blackElo + ")" : (meta.black || "الأسود");
@@ -485,6 +494,20 @@ function loadGame() {
 // ---------- init ----------
 buildBoard();
 loadGame();
+if (params.get("free")) {
+  // primary free-board entry from the home page: always a fresh free board
+  positions = [START_FEN];
+  sans = [];
+  ucis = [];
+  $("game-title").textContent = "رقعة حرة";
+  freeMode = true;
+  freeGame = new Chess();
+  freeSelected = null;
+  $("free-toggle").classList.add("hidden");
+  $("analyze-btn").classList.add("hidden");
+  document.querySelector(".nav-btns").classList.add("hidden");
+  setCoach("رقعة حرة: دوس على أي قطعة وحركها. النقلات كلها قانونية.");
+}
 render();
 
 $("nav-start").addEventListener("click", () => goTo(0));
