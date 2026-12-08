@@ -24,16 +24,17 @@ let abortAnalysis = false;
 let evalsStm = [];       // per position: {cp, mate} from side-to-move perspective
 let bests = [];          // best move UCI per position
 let srcs = [];           // per position: which evaluator produced it (terminal/cloud/engine@depth)
+let pvs = [];            // per position: engine principal variation (UCI moves)
 let classes = [];        // per move: {cls, tag} - tag: missed_mate | mate_delivered | doomed | only_move | best_bad | null
 let freeMode = false;
 let freeGame = null;
 let freeSelected = null;
 let dragInfo = null;
 let suppressClick = false;
-let depth = 18;
+let depth = 20;
 
 const params = new URLSearchParams(location.search);
-if (params.get("depth")) depth = parseInt(params.get("depth"), 10) || 18;
+if (params.get("depth")) depth = parseInt(params.get("depth"), 10) || 20;
 
 // ---------- engine ----------
 class Engine {
@@ -93,7 +94,7 @@ class Engine {
       // time cap: stop the search after 600ms so analysis stays fast
       this.stopTimer = setTimeout(() => {
         this.worker.postMessage("stop");
-      }, 2000);
+      }, 2200);
       // watchdog: never hang on a single position
       setTimeout(() => {
         if (this.res === resolve) {
@@ -381,8 +382,8 @@ function clsName(cls) {
 function setCoach(text) { $("coach-bubble").textContent = text; }
 
 function updateCoach() {
-  if (!analyzed) return;
-  if (currentPly === 0) { setCoach("دي بداية الماتش. دوس قدام عشان تمشي في النقلات."); return; }
+  if (!analyzed) { const el = $("best-line"); if (el) el.classList.add("hidden"); return; }
+  if (currentPly === 0) { setCoach("دي بداية الماتش. دوس قدام عشان تمشي في النقلات."); const el = $("best-line"); if (el) el.classList.add("hidden"); return; }
   const ply = currentPly - 1;
   const c = classes[ply];
   if (!c) return;
@@ -396,6 +397,27 @@ function updateCoach() {
   } catch (e) { bestSan = ""; }
   const key = c.tag || c.cls;
   setCoach(coachLine(key, ply, sans[ply], bestSan) + " (" + clsName(c.cls) + ")");
+  updateBestLine(ply, c);
+}
+
+function updateBestLine(ply, c) {
+  const el = $("best-line");
+  if (!el) return;
+  if (!c || c.cls === "best" || c.cls === "brilliant" || !pvs[ply]) { el.classList.add("hidden"); return; }
+  try {
+    const ch = new Chess(positions[ply]);
+    const moves = pvs[ply].split(" ").filter(Boolean).slice(0, 4);
+    const out = [];
+    for (const u of moves) {
+      if (u.length < 4) break;
+      const m = ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || "q" });
+      if (!m) break;
+      out.push(m.san);
+    }
+    if (!out.length) { el.classList.add("hidden"); return; }
+    el.textContent = "الخط الأفضل: " + out.join(" ");
+    el.classList.remove("hidden");
+  } catch (e) { el.classList.add("hidden"); }
 }
 
 // ---------- analysis ----------
@@ -544,6 +566,7 @@ async function analyze() {
   evalsStm = new Array(n);
   bests = new Array(n);
   srcs = new Array(n);
+  pvs = new Array(n);
   for (let i = 0; i < n; i++) {
     if (abortAnalysis) break;
     let r = terminalEval(positions[i]);
@@ -556,6 +579,7 @@ async function analyze() {
     }
     evalsStm[i] = { cp: r.cp, mate: r.mate };
     bests[i] = r.bestmove;
+    pvs[i] = r.pv || "";
     srcs[i] = r.src + (r.depth ? "@" + r.depth : "");
     $("progress-fill").style.width = ((i + 1) / n * 100) + "%";
     $("progress-text").textContent = "بيحلل... " + (i + 1) + " من " + n;
@@ -572,6 +596,34 @@ async function analyze() {
   }
   classes = [];
   for (let i = 0; i < sans.length; i++) classes.push(classify(i));
+  // second pass: re-verify critical moves (mistakes, blunders, brilliants) deeper when the LOCAL engine graded them
+  const crit = [];
+  for (let i = 0; i < sans.length; i++) {
+    const c = classes[i];
+    if (c && (c.cls === "mistake" || c.cls === "blunder" || c.cls === "brilliant") &&
+        ((srcs[i] || "").startsWith("engine") || (srcs[i + 1] || "").startsWith("engine"))) crit.push(i);
+  }
+  if (crit.length && !abortAnalysis) {
+    if (!engine) engine = await createEngine();
+    const todo = crit.slice(0, 12);
+    $("progress-wrap").classList.remove("hidden");
+    for (let k = 0; k < todo.length; k++) {
+      if (abortAnalysis) break;
+      const i = todo[k];
+      $("progress-text").textContent = "بيدقق النقلات الحرجة... " + (k + 1) + " من " + todo.length;
+      $("progress-fill").style.width = ((k + 1) / todo.length * 100) + "%";
+      for (const j of [i, i + 1]) {
+        if (j >= positions.length || !(srcs[j] || "").startsWith("engine")) continue;
+        const r = await engine.evaluate(positions[j], depth + 4);
+        evalsStm[j] = { cp: r.cp, mate: r.mate };
+        bests[j] = r.bestmove;
+        pvs[j] = r.pv || "";
+        srcs[j] = "engine@" + (r.depth || 0) + "+";
+      }
+    }
+    classes = [];
+    for (let i = 0; i < sans.length; i++) classes.push(classify(i));
+  }
   analyzed = true;
   window.__dbg = { sans, ucis, bests, evalsStm, classes, srcs };
   computeAccuracy();
@@ -591,6 +643,7 @@ function toggleFree() {
     setCoach("رقعة حرة: دوس على أي قطعة وبعدين على المربع اللي عايز تحركها عليه. لما تخلص دوس \"ارجع للماتش\".");
   } else {
     $("free-toggle").textContent = "رقعة حرة";
+    $("analyze-btn").classList.remove("hidden");
     updateCoach();
   }
   render();
@@ -644,19 +697,28 @@ function selectFree(sq) {
 function initDrag() {
   const board = $("board");
   board.addEventListener("pointerdown", (e) => {
-    if (!freeMode || !freeGame) return;
     const div = e.target.closest(".square");
     if (!div) return;
     const sq = div.dataset.square;
-    const piece = freeGame.get(sq);
-    if (!piece || piece.color !== freeGame.turn()) return;
-    dragInfo = { from: sq, x0: e.clientX, y0: e.clientY, moved: false, img: null };
+    if (freeMode && freeGame) {
+      const piece = freeGame.get(sq);
+      if (!piece || piece.color !== freeGame.turn()) return;
+      dragInfo = { from: sq, x0: e.clientX, y0: e.clientY, moved: false, img: null };
+      return;
+    }
+    // analysis board: dragging a piece switches into free play from the shown position
+    if (freeMode || !positions.length) return;
+    const ch = new Chess(positions[currentPly]);
+    const piece = ch.get(sq);
+    if (!piece || piece.color !== ch.turn()) return;
+    dragInfo = { from: sq, x0: e.clientX, y0: e.clientY, moved: false, img: null, fromAnalysis: true };
   });
   document.addEventListener("pointermove", (e) => {
     if (!dragInfo) return;
     if (!dragInfo.moved) {
       if (Math.hypot(e.clientX - dragInfo.x0, e.clientY - dragInfo.y0) < 6) return;
       dragInfo.moved = true;
+      if (dragInfo.fromAnalysis && !freeMode) enterFreeFromCurrent();
       const src = squareDivs.find((d) => d.dataset.square === dragInfo.from);
       const pieceImg = src && src.querySelector(".piece");
       if (pieceImg) {
@@ -703,6 +765,16 @@ function initDrag() {
   });
 }
 
+function enterFreeFromCurrent() {
+  freeMode = true;
+  freeGame = new Chess(positions[currentPly]);
+  freeSelected = null;
+  $("free-toggle").textContent = "ارجع للماتش";
+  $("analyze-btn").classList.add("hidden");
+  setCoach("دلوقتي بتلعب حر من الوضع ده. جرّب أي نقلة، ولما تخلص دوس \"ارجع للماتش\".");
+  render();
+}
+
 function clearFree() { freeSelected = null; }
 
 // ---------- navigation ----------
@@ -733,20 +805,7 @@ function playSound(kind) {
   else { tone(230, 0, 0.07, 0.13); } // normal move
 }
 function playBrilliantSting() {
-  // chess.com-style voice sting, generated in the browser (no ripped assets)
-  try {
-    if (window.speechSynthesis) {
-      const u = new SpeechSynthesisUtterance("برليانت!");
-      u.lang = "ar-EG";
-      u.rate = 0.95;
-      u.pitch = 1.15;
-      u.volume = 0.9;
-      const arVoice = speechSynthesis.getVoices().find((v) => v.lang && v.lang.toLowerCase().startsWith("ar"));
-      if (arVoice) u.voice = arVoice;
-      speechSynthesis.cancel();
-      speechSynthesis.speak(u);
-    }
-  } catch (e) { /* TTS unavailable: sparkle still plays */ }
+  // subtle three-note sparkle for brilliant moves (no voice)
   if (audioCtx && audioCtx.state === "running") {
     tone(523, 0, 0.12, 0.12); tone(659, 0.09, 0.12, 0.12); tone(784, 0.18, 0.22, 0.14);
   }
