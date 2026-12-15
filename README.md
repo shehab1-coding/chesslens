@@ -23,6 +23,12 @@ A free, open-source chess game analyzer, chess.com-style, in Arabic. Import your
 
 **إشراف:** د. صفاء صبحي — **المعيدة:** رحاب أحمد
 
+## لينكات المشروع | Project links
+
+- **الموقع:** https://shehab1-coding.github.io/chesslens/
+- **Jira (تقسيم التاسكات على التيم):** https://chesslens-team.atlassian.net
+- **Lucidchart (الديجرامز):** https://lucid.app/lucidchart/dfeecac4-6cc1-495e-a1d1-5b4240c9d790/edit
+
 ---
 
 ## لقطات | Screenshots
