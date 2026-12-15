@@ -98,7 +98,7 @@ js/state.js           الحالة المشتركة والثوابت
 lib/                  chess.js والمحرك (Stockfish) — ملفات جاهزة، مش كودنا
 pieces/               صور القطع
 tests/                اختبارات node --test
-docs/diagrams/        رسومات المشروع (Use Case, Activity, Class, Architecture, Data model)
+الرسومات التسعة على Lucidchart (اللينك في قسم لينكات المشروع فوق)
 ```
 
 ## التقنيات
